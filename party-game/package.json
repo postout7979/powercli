@@ -1,0 +1,10 @@
+{
+  "name": "party-game",
+  "version": "1.0.0",
+  "description": "QR로 참가하는 30초 실시간 미니게임 (약 100명)",
+  "main": "server.js",
+  "scripts": { "start": "node server.js", "test": "node test/bots.js" },
+  "engines": { "node": ">=18" },
+  "license": "MIT",
+  "dependencies": { "qrcode": "^1.5.4", "ws": "^8.18.0" }
+}

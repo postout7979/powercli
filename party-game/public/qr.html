@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>QR · 파티 게임</title>
+<link rel="stylesheet" href="/style.css">
+<style>
+  html, body { height: auto; min-height: 100%; }
+  body { display: flex; align-items: center; min-height: 100vh; }
+  .stage { width: 100%; max-width: 1300px; margin: 0 auto; padding: 24px; text-align: center; }
+  .qrbox { background: #fff; border-radius: 28px; padding: 18px; display: inline-block; }
+  .qrbox img { width: min(46vh, 70vw, 520px); height: auto; display: block; }
+  .url { font-size: clamp(18px, 3vw, 34px); font-weight: 800; color: var(--accent); margin-top: 14px; word-break: break-all; }
+  h1.big { font-size: clamp(28px, 5vw, 60px); margin-bottom: 14px; }
+  .n { font-size: clamp(22px, 3.5vw, 44px); font-weight: 900; margin: 14px 0; }
+  .chips { justify-content: center; max-height: 22vh; overflow: hidden; }
+  .timer { font-size: clamp(80px, 18vw, 220px); font-weight: 900; color: var(--accent); line-height: 1; font-variant-numeric: tabular-nums; }
+  .rank-list { max-width: 760px; margin: 0 auto; }
+  .rank-list .row { font-size: clamp(18px, 2.6vw, 30px); padding: 10px 18px; }
+  .rank-list .rk { width: 70px; }
+</style>
+</head>
+<body>
+<div class="stage">
+  <div id="v-lobby">
+    <h1 class="big">📱 QR을 찍고 참가하세요!</h1>
+    <div class="qrbox"><img id="qr" alt="QR"></div>
+    <div class="url" id="url"></div>
+    <div class="n">👥 <span id="cnt">0</span>명 참가 중</div>
+    <div class="chips" id="roster"></div>
+  </div>
+
+  <div id="v-play" class="hidden">
+    <h1 class="big" id="pTitle"></h1>
+    <div class="timer" id="timer">30</div>
+    <div class="n" id="pSub"></div>
+    <div class="list rank-list" id="live"></div>
+  </div>
+
+  <div id="v-res" class="hidden">
+    <h1 class="big" id="rTitle">🏆 최종 순위</h1>
+    <div class="list rank-list" id="rank"></div>
+    <div class="muted" style="margin-top:14px" id="rSub"></div>
+  </div>
+</div>
+
+<script>
+'use strict';
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+let st = null, offset = 0, lastLive = [];
+
+async function setupQr() {
+  let base = location.origin;
+  try {
+    const cfg = await (await fetch('/api/config')).json();
+    const local = /^(localhost|127\.|\[::1\])/.test(location.hostname);
+    if (cfg.publicUrl) base = cfg.publicUrl;
+    else if (local && cfg.lan.length) base = cfg.lan[0]; // localhost로 열었어도 폰이 접속 가능한 LAN 주소 사용
+  } catch (e) {}
+  const joinUrl = base.replace(/\/+$/, '') + '/';
+  $('qr').src = '/api/qr.svg?text=' + encodeURIComponent(joinUrl);
+  $('url').textContent = joinUrl.replace(/^https?:\/\//, '');
+}
+
+const medal = (r) => ({ 1: '🥇', 2: '🥈', 3: '🥉' }[r] || r);
+const rows = (list, final) => list.map(r => `<div class="row"><div class="rk">${medal(r.rank)}</div><div class="nm">${esc(r.name)}</div>
+  <div class="sc">${r.score}점</div>${final ? `<div class="tt" style="font-size:.6em">누적 ${r.total}</div>` : ''}</div>`).join('');
+
+function view(v) { ['lobby', 'play', 'res'].forEach(x => $('v-' + x).classList.toggle('hidden', x !== v)); }
+
+function connect() {
+  const ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host);
+  ws.onopen = () => ws.send(JSON.stringify({ t: 'screen' }));
+  ws.onclose = () => setTimeout(connect, 1500);
+  ws.onmessage = (ev) => {
+    const m = JSON.parse(ev.data);
+    if (m.t === 'state') {
+      offset = m.now - Date.now(); st = m;
+      $('cnt').textContent = m.online;
+      if (m.phase === 'lobby') view('lobby');
+      else if (m.phase === 'playing') { view('play'); $('pTitle').textContent = `${m.gameName} 진행 중!`; $('live').innerHTML = ''; }
+    } else if (m.t === 'roster') {
+      $('cnt').textContent = m.names.length;
+      $('roster').innerHTML = m.names.slice(-60).map(n => `<span class="chip">${esc(n)}</span>`).join('');
+    } else if (m.t === 'live') {
+      $('pSub').textContent = `참여 ${m.joined}명 · 실시간 TOP 5`;
+      $('live').innerHTML = rows(m.top.slice(0, 5), false);
+    } else if (m.t === 'results') {
+      view('res');
+      $('rTitle').textContent = `🏆 ${m.gameName} 최종 순위`;
+      $('rank').innerHTML = rows(m.ranking.slice(0, 10), true);
+      $('rSub').textContent = `총 ${m.count}명 참가`;
+    }
+  };
+}
+
+setInterval(() => {
+  if (!st || st.phase !== 'playing') return;
+  const now = Date.now() + offset;
+  $('timer').textContent = now < st.startAt ? Math.ceil((st.startAt - now) / 1000) : Math.max(0, Math.ceil((st.endAt - now) / 1000));
+}, 100);
+
+setupQr(); connect();
+</script>
+</body>
+</html>

@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>파티 게임</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<section id="s-join" class="screen">
+  <div class="emoji">🎮</div>
+  <h1>파티 게임</h1>
+  <p class="muted">이름을 입력하고 참가하세요!</p>
+  <input id="name" type="text" maxlength="12" placeholder="이름 (최대 12자)" autocomplete="off">
+  <div class="err" id="joinErr"></div>
+  <button class="btn big" id="joinBtn">참가하기</button>
+</section>
+
+<section id="s-wait" class="screen hidden">
+  <div class="emoji" id="waitEmoji">⏳</div>
+  <h1 id="waitTitle">게임 시작을 기다리는 중…</h1>
+  <p class="muted" id="waitSub"></p>
+  <div class="pill" id="waitCount"></div>
+  <div class="pill" id="whoami"></div>
+</section>
+
+<section id="s-intro" class="screen hidden">
+  <div class="emoji" id="introEmoji"></div>
+  <h1 id="introTitle"></h1>
+  <p id="introDesc"></p>
+  <div class="count" id="introCount">…</div>
+</section>
+
+<section id="s-play" class="screen hidden">
+  <div class="topbar">
+    <div class="box"><div class="lbl">남은 시간</div><div class="val" id="time">30</div></div>
+    <div class="box"><div class="lbl">점수</div><div class="val" id="score">0</div></div>
+  </div>
+  <div class="bar"><i id="bar"></i></div>
+  <div id="stage"></div>
+</section>
+
+<section id="s-calc" class="screen hidden">
+  <div class="emoji">📊</div>
+  <h1>집계 중…</h1>
+  <p class="muted">내 점수 <b id="finalScore">0</b>점</p>
+</section>
+
+<section id="s-result" class="screen hidden" style="justify-content:flex-start;">
+  <h2 id="resTitle" class="muted"></h2>
+  <div class="mecard" id="meCard"></div>
+  <div class="list" id="resList"></div>
+  <p class="muted" id="resNote">다음 게임을 기다려 주세요!</p>
+</section>
+
+<div id="conn" class="pill hidden" style="position:fixed;top:8px;left:50%;transform:translateX(-50%);background:var(--bad);z-index:9">연결 끊김 · 재연결 중…</div>
+
+<script src="/games.js"></script>
+<script>
+'use strict';
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const screens = ['join', 'wait', 'intro', 'play', 'calc', 'result'];
+function show(id) { screens.forEach(s => $('s-' + s).classList.toggle('hidden', s !== id)); }
+
+const genToken = () => Array.from({ length: 24 }, () => 'abcdefghijklmnopqrstuvwxyz0123456789'[Math.floor(Math.random() * 36)]).join('');
+let token = localStorage.getItem('pg_token');
+if (!token) { token = genToken(); localStorage.setItem('pg_token', token); }
+let myName = localStorage.getItem('pg_name') || '';
+let joined = false, ws, offset = 0, st = null;
+let myRound = 0, runner = null;
+
+const serverNow = () => Date.now() + offset;
+
+function connect() {
+  ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host);
+  ws.onopen = () => {
+    $('conn').classList.add('hidden');
+    if (myName) ws.send(JSON.stringify({ t: 'join', name: myName, token }));
+  };
+  ws.onclose = () => { $('conn').classList.remove('hidden'); setTimeout(connect, 1500); };
+  ws.onmessage = (ev) => handle(JSON.parse(ev.data));
+}
+const send = (o) => ws && ws.readyState === 1 && ws.send(JSON.stringify(o));
+
+function handle(m) {
+  switch (m.t) {
+    case 'joinFail':
+      $('joinErr').textContent = m.reason;
+      $('joinBtn').disabled = false;
+      joined = false; myName = ''; localStorage.removeItem('pg_name');
+      show('join');
+      break;
+    case 'joined':
+      joined = true; myName = m.name; localStorage.setItem('pg_name', m.name);
+      $('whoami').textContent = '👤 ' + m.name;
+      break;
+    case 'state':
+      offset = m.now - Date.now();
+      st = m;
+      if (joined) onState();
+      break;
+    case 'results':
+      if (joined) showResults(m);
+      break;
+  }
+}
+
+function onState() {
+  $('waitCount').textContent = `현재 접속 ${st.online}명`;
+  if (st.phase === 'lobby') {
+    stopRunner(); myRound = 0;
+    $('waitEmoji').textContent = '⏳';
+    $('waitTitle').textContent = '게임 시작을 기다리는 중…';
+    $('waitSub').textContent = '운영자가 게임을 시작하면 자동으로 화면이 바뀌어요.';
+    show('wait');
+  } else if (st.phase === 'playing') {
+    if (st.round !== myRound) {
+      if (serverNow() < st.startAt) { myRound = st.round; runRound(); }
+      else {
+        myRound = st.round; stopRunner();
+        $('waitEmoji').textContent = '🚧';
+        $('waitTitle').textContent = '게임이 진행 중이에요';
+        $('waitSub').textContent = '이번 판은 구경만! 다음 게임부터 참여할 수 있어요.';
+        show('wait');
+      }
+    }
+  } else if (st.phase === 'finished') {
+    if (!runner && $('s-result').classList.contains('hidden') && myRound !== st.round) {
+      $('waitEmoji').textContent = '📊'; $('waitTitle').textContent = '결과 불러오는 중…'; $('waitSub').textContent = '';
+      show('wait');
+    }
+  }
+}
+
+function stopRunner() {
+  if (!runner) return;
+  clearInterval(runner.tick); clearInterval(runner.sender);
+  if (runner.stop) runner.stop();
+  runner = null;
+}
+
+function runRound() {
+  stopRunner();
+  const g = Games[st.game];
+  const round = st.round, startAt = st.startAt, endAt = st.endAt, duration = st.duration;
+  $('introEmoji').textContent = g.emoji;
+  $('introTitle').textContent = g.title;
+  $('introDesc').textContent = g.desc;
+  $('score').textContent = '0'; $('time').textContent = Math.round(duration / 1000);
+  $('bar').style.width = '100%';
+  show('intro');
+
+  const r = runner = { stop: null, tick: 0, sender: 0, started: false, ended: false, score: 0, sent: -1 };
+  const pushScore = (kind) => { send({ t: kind, s: r.score }); r.sent = r.score; };
+
+  r.tick = setInterval(() => {
+    const now = serverNow();
+    if (!r.started) {
+      if (now < startAt) {
+        const left = Math.ceil((startAt - now) / 1000);
+        $('introCount').textContent = left <= 3 ? left : '준비…';
+        return;
+      }
+      r.started = true;
+      show('play');
+      r.stop = g.start($('stage'), (s) => { r.score = s; $('score').textContent = s; });
+      pushScore('score'); // 참가 등록
+      r.sender = setInterval(() => { if (r.score !== r.sent) pushScore('score'); }, 1000);
+    }
+    const left = endAt - now;
+    $('time').textContent = Math.max(0, Math.ceil(left / 1000));
+    $('bar').style.width = Math.max(0, left / duration * 100) + '%';
+    if (left <= 0 && !r.ended) {
+      r.ended = true;
+      clearInterval(r.tick); clearInterval(r.sender);
+      r.stop && r.stop();
+      pushScore('final');
+      $('finalScore').textContent = r.score;
+      show('calc');
+    }
+  }, 100);
+}
+
+function showResults(m) {
+  if (runner && !runner.ended) return; // 진행 중인 판이면 무시
+  stopRunner();
+  myRound = m.round;
+  $('resTitle').textContent = `${m.gameName} · 결과`;
+  if (m.me) {
+    $('meCard').innerHTML = `<div class="muted">내 순위</div><div class="rank">${m.me.rank}위</div>
+      <div><b>${m.me.score}</b>점 <span class="muted">· 누적 ${m.me.total}점 · 총 ${m.count}명 참가</span></div>`;
+  } else {
+    $('meCard').innerHTML = `<div class="muted">이번 판에는 참여하지 않았어요</div><div class="muted">총 ${m.count}명 참가</div>`;
+  }
+  const top = m.ranking.slice(0, 10);
+  let rows = top.map(r => rowHtml(r, m.me && r.rank === m.me.rank && r.name === myName));
+  if (m.me && m.me.rank > 10) {
+    rows.push('<div class="muted" style="text-align:center">⋮</div>');
+    rows.push(rowHtml({ rank: m.me.rank, name: myName, score: m.me.score, total: m.me.total }, true));
+  }
+  $('resList').innerHTML = rows.join('');
+  show('result');
+}
+function rowHtml(r, me) {
+  const medal = { 1: '🥇', 2: '🥈', 3: '🥉' }[r.rank] || r.rank;
+  return `<div class="row${me ? ' me' : ''}"><div class="rk">${medal}</div><div class="nm">${esc(r.name)}</div>
+    <div class="sc">${r.score}점</div><div class="tt">누적 ${r.total}</div></div>`;
+}
+
+function doJoin() {
+  const n = $('name').value.trim();
+  if (!n) { $('joinErr').textContent = '이름을 입력해 주세요.'; return; }
+  $('joinErr').textContent = '';
+  myName = n;
+  send({ t: 'join', name: n, token });
+}
+$('joinBtn').onclick = doJoin;
+$('name').addEventListener('keydown', (e) => { if (e.key === 'Enter') doJoin(); });
+$('name').value = myName;
+
+show(myName ? 'wait' : 'join');
+connect();
+</script>
+</body>
+</html>
